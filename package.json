@@ -1,0 +1,32 @@
+{
+  "name": "haatrium",
+  "version": "0.1.0-beta.1",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "repository": "https://github.com/clickme83/haatrium",
+  "engines": {
+    "node": ">=22.12.0 <27"
+  },
+  "scripts": {
+    "build": "node build.mjs",
+    "dev": "node build.mjs --local",
+    "watch": "node build.mjs --watch",
+    "type-check": "tsc --noEmit",
+    "test": "vitest run",
+    "test:e2e": "playwright test",
+    "i18n:check": "node scripts/check-translations.mjs",
+    "smoke:prod": "node scripts/smoke-prod.mjs"
+  },
+  "dependencies": {
+    "lit": "^3.3.3",
+    "@mdi/js": "^7.4.47"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.65.1",
+    "@types/node": "^22.0.0",
+    "esbuild": "^0.28.2",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2"
+  }
+}
