@@ -1,0 +1,23 @@
+# ─── Session-Archiv (LCM) — enthält Konversationskontext, NIE committen ───
+.lcm/
+
+# ─── GSD-Planung (.planning) — bleibt komplett lokal, nie im öffentlichen Repo ───
+.planning/
+
+# ─── Secrets — gehören niemals in ein (öffentliches) Repo ───
+git-pat
+*.pat
+*token*
+*credential*
+*.key
+.env
+.env.*
+
+# ─── Build-Artefakte & Abhängigkeiten ───
+node_modules/
+dist/
+coverage/
+*.tsbuildinfo
+
+# ─── Betriebssystem ───
+.DS_Store
