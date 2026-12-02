@@ -54,11 +54,15 @@ test("HaAtrium appears under Community dashboards and loads < 5 s", async ({ bro
   await page.reload();
 
   // (c) Echte UI-Sequenz: Settings → Dashboards → Add Dashboard → „Community dashboards"
-  //     → Eintrag „HaAtrium" → Create. Die direkte URL /config/dashboard ist die
-  //     Settings→Dashboards-Seite (robuster als Menü-Klicks); die Dialog-Interaktion selbst
-  //     wird durchgeklickt — genau der Anlage-Weg, den ein Nutzer geht. Die Selektoren folgen
-  //     der HA-Frontend-Struktur und werden beim ersten CI-Lauf validiert (01-04).
-  await page.goto("/config/dashboard");
+  //     → Eintrag „HaAtrium" → Create. Die direkte URL /config/lovelace/dashboards ist die
+  //     Settings→Dashboards-Liste (robuster als Menü-Klicks); die Dialog-Interaktion selbst
+  //     wird durchgeklickt — genau der Anlage-Weg, den ein Nutzer geht. Achtung: /config/dashboard
+  //     (ohne /lovelace) ist die Config-ÜBERSICHT — der erste CI-Lauf (01-04) zeigte, dass der
+  //     Add-Dashboard-Button nur auf /config/lovelace/dashboards existiert (HA-Frontend:
+  //     src/panels/config/ha-panel-config.ts Route "dashboard" → ha-config-dashboard =
+  //     Übersichtsseite; die Picker-Liste mit dem FAB-Button liegt in
+  //     src/panels/config/lovelace/dashboards/ha-config-lovelace-dashboards.ts).
+  await page.goto("/config/lovelace/dashboards");
   const addDashboardButton = page.getByRole("button", { name: /add dashboard/i });
   await expect(addDashboardButton).toBeVisible({ timeout: VISIBILITY_TIMEOUT_MS });
   await addDashboardButton.click();

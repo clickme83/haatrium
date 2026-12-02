@@ -39,9 +39,36 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: HACS validation # prüft hacsjson, license, description, issues — Struktur (P4)
+        id: hacs
+        # continue-on-error: Der Struktur-Check des hacs/action sucht haatrium.js als
+        # Release-Asset ODER im Repo-Baum (dist/) — beides existiert per Design erst mit
+        # dem ersten Release (D-07: dist/ bleibt gitignored, das Asset entsteht im
+        # Release-Workflow — Plan 01-05 Task 1; hacs/integration plugin.py update_filenames).
+        # Vor dem ersten Release scheitert der Check STRUKTURELL (erster 01-04-Lauf:
+        # "Repository structure for refs/heads/main is not compliant"). Der Gate-Schritt
+        # unten macht die Validierung blockierend, sobald ein Release existiert — so bleibt
+        # der Struktur-Check Teil jedes Pushes, ohne den Push-Flow vor dem ersten Release
+        # unauflösbar rot zu machen.
+        continue-on-error: true
         uses: "hacs/action@main"
         with:
           category: "plugin" # Dashboard-Typ heißt im Backend „plugin" (P4)
+      - name: HACS gate — blocking once a release exists
+        # D-07: hide_default_branch: true macht das Release-Asset zur einzigen
+        # Installationsquelle — existiert bereits ein Release, MUSS der Struktur-Check
+        # grün sein, sonst liegt eine Struktur-Regression vor (P4). Fail-closed: Kann
+        # die Release-Liste nicht gelesen werden, scheitert der Gate sichtbar.
+        if: steps.hacs.outcome == 'failure'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          COUNT=$(gh api "repos/${{ github.repository }}/releases" --jq 'length')
+          if [ "$COUNT" -gt 0 ]; then
+            echo "::error::HACS structure validation failed although ${COUNT} release(s) exist — repository structure regression (P4, D-07)."
+            exit 1
+          fi
+          echo "::warning::HACS structure validation failed as expected pre-release (no release asset yet — D-07: the check needs the release; it becomes blocking with the first release, plan 01-05)."
 
   e2e:
     runs-on: ubuntu-latest
@@ -68,3 +95,16 @@ jobs:
         env:
           HA_URL: ${{ steps.homeassistant.outputs.url }} # Tokens nur als Runner-Env (D-06)
           HA_TOKEN: ${{ steps.homeassistant.outputs.token }}
+      - name: Upload Playwright artifacts (failure debugging)
+        # Debugging-Evidence: HTML-Report + test-results (error-context.md-Seiten-Snapshots).
+        # Der erste 01-04-Lauf scheiterte ohne jedes Artefakt — die Fehlersuche war blind
+        # (01-RESEARCH Task-2-Contract nennt den "Playwright-Report" als Debugging-Quelle).
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-artifacts
+          path: |
+            playwright-report/
+            test-results/
+          retention-days: 7
+          if-no-files-found: ignore

@@ -12,7 +12,13 @@ export default defineConfig({
   fullyParallel: false, // seriell gegen den einen gemeinsamen Docker-HA
   workers: 1,
   retries: 0,
-  reporter: "list",
+  reporter: [
+    ["list"],
+    // HTML-Report als Debugging-Evidence: ci.yml lädt playwright-report/ + test-results/
+    // bei fehlgeschlagenen Läufen als Artefakt hoch (open: "never" — kein Browser-Open
+    // auf dem Runner).
+    ["html", { open: "never" }],
+  ],
   use: {
     baseURL: process.env.HA_URL ?? "http://localhost:8123",
   },
