@@ -12,6 +12,7 @@
 // again." — daher: Initial-Load → EIN page.reload() → erst dann den Dialog öffnen.
 import { expect, test } from "@playwright/test";
 import { haContext } from "./helpers/auth";
+import { instrumentPage } from "./helpers/diagnostics";
 import { throttleLegacy } from "./helpers/throttle";
 
 /** Sichtbarkeits-Budget für Assertion-Checks (großzügig) — das 5s-Budget prüft `elapsed`. */
@@ -47,54 +48,62 @@ test("HaAtrium appears under Community dashboards and loads < 5 s", async ({ bro
   const page = await context.newPage();
   const consoleMessages: string[] = [];
   page.on("console", (message) => consoleMessages.push(message.text()));
+  // Failures-Evidenz: Console-/Pageerror-/Request-Fehlschläge landen als Attachments im
+  // Artefakt-Upload — der dritte Lauf scheiterte am nicht öffnenden Dialog ohne jede Spur.
+  const diagnostics = instrumentPage(page);
 
-  // (b) Initial-Load nach der Resource-Registrierung (prepare-e2e) und EINMAL Reload —
-  // Pitfall 3: das Bundle muss geladen sein, bevor der Dialog den Eintrag sieht.
-  await page.goto("/");
-  await page.reload();
+  try {
+    // (b) Initial-Load nach der Resource-Registrierung (prepare-e2e) und EINMAL Reload —
+    // Pitfall 3: das Bundle muss geladen sein, bevor der Dialog den Eintrag sieht.
+    await page.goto("/");
+    await page.reload();
 
-  // (c) Echte UI-Sequenz: Settings → Dashboards → Add Dashboard → „Community dashboards"
-  //     → Eintrag „HaAtrium" → Create. Die direkte URL /config/lovelace/dashboards ist die
-  //     Settings→Dashboards-Liste (robuster als Menü-Klicks); die Dialog-Interaktion selbst
-  //     wird durchgeklickt — genau der Anlage-Weg, den ein Nutzer geht. Achtung: /config/dashboard
-  //     (ohne /lovelace) ist die Config-ÜBERSICHT — der erste CI-Lauf (01-04) zeigte, dass der
-  //     Add-Dashboard-Button nur auf /config/lovelace/dashboards existiert (HA-Frontend:
-  //     src/panels/config/ha-panel-config.ts Route "dashboard" → ha-config-dashboard =
-  //     Übersichtsseite; die Picker-Liste mit dem FAB-Button liegt in
-  //     src/panels/config/lovelace/dashboards/ha-config-lovelace-dashboards.ts).
-  await page.goto("/config/lovelace/dashboards");
-  const addDashboardButton = page.getByRole("button", { name: /add dashboard/i });
-  await expect(addDashboardButton).toBeVisible({ timeout: VISIBILITY_TIMEOUT_MS });
-  await addDashboardButton.click();
+    // (c) Echte UI-Sequenz: Settings → Dashboards → Add Dashboard → „Community dashboards"
+    //     → Eintrag „HaAtrium" → Create. Die direkte URL /config/lovelace/dashboards ist die
+    //     Settings→Dashboards-Liste (robuster als Menü-Klicks); die Dialog-Interaktion selbst
+    //     wird durchgeklickt — genau der Anlage-Weg, den ein Nutzer geht. Achtung: /config/dashboard
+    //     (ohne /lovelace) ist die Config-ÜBERSICHT — der erste CI-Lauf (01-04) zeigte, dass der
+    //     Add-Dashboard-Button nur auf /config/lovelace/dashboards existiert (HA-Frontend:
+    //     src/panels/config/ha-panel-config.ts Route "dashboard" → ha-config-dashboard =
+    //     Übersichtsseite; die Picker-Liste mit dem FAB-Button liegt in
+    //     src/panels/config/lovelace/dashboards/ha-config-lovelace-dashboards.ts).
+    await page.goto("/config/lovelace/dashboards");
+    const addDashboardButton = page.getByRole("button", { name: /add dashboard/i });
+    await expect(addDashboardButton).toBeVisible({ timeout: VISIBILITY_TIMEOUT_MS });
+    await addDashboardButton.click();
 
-  // Dialog: Abschnitt „Community dashboards" — der Eintrag kommt aus window.customStrategies
-  // (Pitfall 3: erst nach dem Resource-Load sichtbar — der Reload oben hat das sichergestellt).
-  await expect(page.getByText("Community dashboards")).toBeVisible({
-    timeout: VISIBILITY_TIMEOUT_MS,
-  });
-  const haatriumEntry = page.getByText("HaAtrium", { exact: true }).first();
-  await expect(haatriumEntry).toBeVisible();
-  await haatriumEntry.click();
+    // Dialog: Abschnitt „Community dashboards" — der Eintrag kommt aus window.customStrategies
+    // (Pitfall 3: erst nach dem Resource-Load sichtbar — der Reload oben hat das sichergestellt).
+    await expect(page.getByText("Community dashboards")).toBeVisible({
+      timeout: VISIBILITY_TIMEOUT_MS,
+    });
+    const haatriumEntry = page.getByText("HaAtrium", { exact: true }).first();
+    await expect(haatriumEntry).toBeVisible();
+    await haatriumEntry.click();
 
-  // Anlage-Formular: Titel-Vorschlag stammt aus getCreateSuggestions — Create schließt ab
-  const createButton = page.getByRole("button", { name: "Create" });
-  await expect(createButton).toBeVisible({ timeout: VISIBILITY_TIMEOUT_MS });
-  await createButton.click();
+    // Anlage-Formular: Titel-Vorschlag stammt aus getCreateSuggestions — Create schließt ab
+    const createButton = page.getByRole("button", { name: "Create" });
+    await expect(createButton).toBeVisible({ timeout: VISIBILITY_TIMEOUT_MS });
+    await createButton.click();
 
-  // (d) Zum angelegten Dashboard navigieren — Startzeit VOR der Navigation (Frischer
-  //     Container, Titel „HaAtrium" → URL-Pfad /haatrium). Die Messung läuft bis zur
-  //     SICHTBAREN Willkommens-Karte — genau der Moment, in dem der Nutzer das Dashboard sieht.
-  const start = Date.now();
-  await page.goto("/haatrium/0");
-  const welcome = page.locator("haatrium-welcome");
-  await expect(welcome).toBeVisible({ timeout: VISIBILITY_TIMEOUT_MS });
-  const elapsed = Date.now() - start;
+    // (d) Zum angelegten Dashboard navigieren — Startzeit VOR der Navigation (Frischer
+    //     Container, Titel „HaAtrium" → URL-Pfad /haatrium). Die Messung läuft bis zur
+    //     SICHTBAREN Willkommens-Karte — genau der Moment, in dem der Nutzer das Dashboard sieht.
+    const start = Date.now();
+    await page.goto("/haatrium/0");
+    const welcome = page.locator("haatrium-welcome");
+    await expect(welcome).toBeVisible({ timeout: VISIBILITY_TIMEOUT_MS });
+    const elapsed = Date.now() - start;
 
-  // (e) Assertions: Ladezeit < 5000 ms (P1), Karte sichtbar, Version auf der Karte (D-11)
-  //     und die console.info-Meldung aus dem Modul-Load (D-11).
-  expect(elapsed).toBeLessThan(LOAD_BUDGET_MS);
-  await expect(welcome).toContainText(EXPECTED_CARD_VERSION);
-  expect(consoleMessages.join("\n")).toContain(EXPECTED_CONSOLE_INFO);
+    // (e) Assertions: Ladezeit < 5000 ms (P1), Karte sichtbar, Version auf der Karte (D-11)
+    //     und die console.info-Meldung aus dem Modul-Load (D-11).
+    expect(elapsed).toBeLessThan(LOAD_BUDGET_MS);
+    await expect(welcome).toContainText(EXPECTED_CARD_VERSION);
+    expect(consoleMessages.join("\n")).toContain(EXPECTED_CONSOLE_INFO);
+  } catch (error) {
+    diagnostics.attach("failure");
+    throw error;
+  }
 
   await context.close();
 });
@@ -105,17 +114,23 @@ test("Legacy sim: loads < 5 s throttled", async ({ browser }) => {
 
   const context = await haContext(browser, haUrl, token);
   const page = await context.newPage();
+  const diagnostics = instrumentPage(page);
 
   // Drosselprofil „Wandtablet-WLAN" aktivieren (P8) — dann dieselben Sichtbarkeits- und
   // Ladezeit-Assertions wie im Normalfall: die 5-Sekunden-Frist gilt auch für Legacy-WebViews.
   await throttleLegacy(page);
 
-  const start = Date.now();
-  await page.goto("/haatrium/0");
-  const welcome = page.locator("haatrium-welcome");
-  await expect(welcome).toBeVisible({ timeout: VISIBILITY_TIMEOUT_MS });
-  const elapsed = Date.now() - start;
-  expect(elapsed).toBeLessThan(LOAD_BUDGET_MS);
+  try {
+    const start = Date.now();
+    await page.goto("/haatrium/0");
+    const welcome = page.locator("haatrium-welcome");
+    await expect(welcome).toBeVisible({ timeout: VISIBILITY_TIMEOUT_MS });
+    const elapsed = Date.now() - start;
+    expect(elapsed).toBeLessThan(LOAD_BUDGET_MS);
+  } catch (error) {
+    diagnostics.attach("failure");
+    throw error;
+  }
 
   await context.close();
 });

@@ -16,6 +16,7 @@
 // Paket. Das Token (HA_TOKEN) wird NIE in Logs, Assertions oder Fehlertexten ausgegeben.
 import { expect, test } from "@playwright/test";
 import { haContext } from "./helpers/auth";
+import { instrumentPage } from "./helpers/diagnostics";
 
 /** Sichtbarkeits-Budget für Assertion-Checks (großzügig) — der Test misst keine Zeit. */
 const VISIBILITY_TIMEOUT_MS = 10_000;
@@ -160,8 +161,14 @@ test("Update path: resource swap without cache clear", async ({ browser }) => {
   //     OLD-Marker — sichtbarer Beweis, dass die alte Ressource geladen wurde.
   const oldContext = await haContext(browser, haUrl, token);
   const oldPage = await oldContext.newPage();
-  await oldPage.goto("/haatrium/0");
-  await expect(oldPage.getByText(OLD_MARKER)).toBeVisible({ timeout: VISIBILITY_TIMEOUT_MS });
+  const oldDiagnostics = instrumentPage(oldPage);
+  try {
+    await oldPage.goto("/haatrium/0");
+    await expect(oldPage.getByText(OLD_MARKER)).toBeVisible({ timeout: VISIBILITY_TIMEOUT_MS });
+  } catch (error) {
+    oldDiagnostics.attach("failure-old");
+    throw error;
+  }
   await oldContext.close();
 
   // (e) Per WebSocket die Ressource zurückstellen — neue URL (?v=2): der Version-Parameter
@@ -176,9 +183,15 @@ test("Update path: resource swap without cache clear", async ({ browser }) => {
   //     das echte Bundle wird geladen — haatrium-welcome sichtbar und die echte Version.
   const newContext = await haContext(browser, haUrl, token);
   const newPage = await newContext.newPage();
-  await newPage.goto("/haatrium/0");
-  await expect(newPage.locator("haatrium-welcome")).toBeVisible({ timeout: VISIBILITY_TIMEOUT_MS });
-  await expect(newPage.locator("haatrium-welcome")).toContainText(EXPECTED_CARD_VERSION);
+  const newDiagnostics = instrumentPage(newPage);
+  try {
+    await newPage.goto("/haatrium/0");
+    await expect(newPage.locator("haatrium-welcome")).toBeVisible({ timeout: VISIBILITY_TIMEOUT_MS });
+    await expect(newPage.locator("haatrium-welcome")).toContainText(EXPECTED_CARD_VERSION);
+  } catch (error) {
+    newDiagnostics.attach("failure-new");
+    throw error;
+  }
   await newContext.close();
 
   ha.close();
