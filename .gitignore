@@ -19,5 +19,15 @@ dist/
 coverage/
 *.tsbuildinfo
 
+# ─── E2E-Laufzeit-Artefakte ───
+# e2e/ha-config/ ist das Laufzeit-config-dir für den Docker-HA (ci.yml): www/ mit Bundle
+# + Stub entsteht pro Lauf neu (Build-Artefakte — nach dem Lauf verworfen, nie committen)
+e2e/ha-config/
+# Playwright-Lauf-Ausgaben (HTML-Report + error-context/test-Attachments): entstehen bei jedem
+# lokalen/CI-Testlauf neu — CI lädt sie bei Fehlern als Actions-Artifact hoch, committet
+# werden sie nie (Debugging-Evidence, kein Quellcode)
+playwright-report/
+test-results/
+
 # ─── Betriebssystem ───
 .DS_Store

@@ -10,9 +10,10 @@
 // abgewiesener Ressourcen-Fetch). Ohne sie ist die Fehlersuche blind.
 import type { Page } from "@playwright/test";
 import { test } from "@playwright/test";
+import { writeFileSync } from "node:fs";
 
 export interface PageDiagnostics {
-  /** Alle gesammelten Evidenzen als Test-Attachments ablegen. */
+  /** Alle gesammelten Evidenzen als Datei-Attachments ablegen (test-results/<test>/...). */
   attach: (label: string) => void;
 }
 
@@ -39,18 +40,17 @@ export function instrumentPage(page: Page): PageDiagnostics {
   return {
     attach: (label: string) => {
       const info = test.info();
-      info.attach(`${label}-console`, {
-        body: consoleMessages.join("\n") || "(keine Console-Meldungen)",
-        contentType: "text/plain",
-      });
-      info.attach(`${label}-pageerrors`, {
-        body: pageErrors.join("\n") || "(keine Page-Errors)",
-        contentType: "text/plain",
-      });
-      info.attach(`${label}-requestfailed`, {
-        body: failedRequests.join("\n") || "(keine fehlgeschlagenen Requests)",
-        contentType: "text/plain",
-      });
+      // Datei-basierte Attachments: landen als Dateien in test-results/<test>/ und werden
+      // mit dem CI-Artefakt-Upload hochgeladen (body-basierte Attachments bleiben in der
+      // komprimierten Report-JSON unleserlich — Dateien sind direkt grep-bar).
+      const writeAttachment = (name: string, content: string) => {
+        const path = info.outputPath(`${label}-${name}.txt`);
+        writeFileSync(path, content);
+        info.attach(name, { path, contentType: "text/plain" });
+      };
+      writeAttachment("console", consoleMessages.join("\n") || "(keine Console-Meldungen)");
+      writeAttachment("pageerrors", pageErrors.join("\n") || "(keine Page-Errors)");
+      writeAttachment("requestfailed", failedRequests.join("\n") || "(keine fehlgeschlagenen Requests)");
     },
   };
 }

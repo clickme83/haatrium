@@ -9,13 +9,17 @@
 // andere Ressource und umgeht den HTTP-Cache, ohne dass jemand den Cache leeren müsste.
 //
 // Abhängigkeit (beabsichtigt, serielle Ausführung — workers: 1): das HaAtrium-Dashboard
-// /haatrium/0 wurde von e2e/haatrium-dashboard.spec.ts über den echten Dialog-Flow angelegt.
-// Beide Specs teilen sich denselben frischen Docker-HA (D-06).
+// wurde von e2e/haatrium-dashboard.spec.ts über den echten Dialog-Flow angelegt; beide
+// Specs teilen sich denselben frischen Docker-HA (D-06). Der url_path des Dashboards
+// wird per lovelace/dashboards/list aus der API gelesen (helpers/ha-api.ts, extrahiert
+// aus diesem Spec): HA slugs den Titel „HaAtrium" zu „dashboard-haatrium" — ein
+// hartkodierter Pfad wäre die im ersten echten Lauf widerlegte Plan-Annahme.
 //
 // Die WebSocket-Verbindung nutzt das Node-22-globale WebSocket (undici) — kein extra
 // Paket. Das Token (HA_TOKEN) wird NIE in Logs, Assertions oder Fehlertexten ausgegeben.
 import { expect, test } from "@playwright/test";
 import { haContext } from "./helpers/auth";
+import { getHaAtriumUrlPath, haWsOpen } from "./helpers/ha-api";
 import { instrumentPage } from "./helpers/diagnostics";
 
 /** Sichtbarkeits-Budget für Assertion-Checks (großzügig) — der Test misst keine Zeit. */
@@ -43,96 +47,6 @@ function urlPath(url: string): string {
   return url.split("?")[0] ?? "";
 }
 
-interface HaWsMessage {
-  id?: number;
-  type?: string;
-  success?: boolean;
-  result?: unknown;
-}
-
-/**
- * HA-WebSocket-Client (Node-22-globales WebSocket): verbindet gegen HA_URL/api/websocket,
- * macht den Auth-Handshake ({type:"auth", access_token} — der dokumentierte WS-Weg) und
- * bietet send(type, extra) mit id-zugeordneten Antworten. HTTP-URLs werden zu ws/wss
- * umgeschrieben (die WebSocket-Konstruktor-Spezifikation verlangt das ws/wss-Schema).
- */
-async function haWsOpen(
-  url: string,
-  token: string,
-): Promise<{
-  send: (type: string, extra?: Record<string, unknown>) => Promise<unknown>;
-  close: () => void;
-}> {
-  const wsUrl = `${url.replace(/\/+$/, "").replace(/^http/, "ws")}/api/websocket`;
-  const ws = new WebSocket(wsUrl);
-
-  await new Promise<void>((resolve, reject) => {
-    ws.addEventListener("open", () => resolve(), { once: true });
-    ws.addEventListener(
-      "error",
-      () => reject(new Error(`WebSocket-Verbindung zu ${url} fehlgeschlagen (Container läuft?)`)),
-      { once: true },
-    );
-  });
-
-  // Auth-Handshake: Server sendet auth_required → Client antwortet mit dem Token → auth_ok
-  await new Promise<void>((resolve, reject) => {
-    const onMessage = (event: MessageEvent): void => {
-      const msg = JSON.parse(String(event.data)) as HaWsMessage;
-      if (msg.type === "auth_required") {
-        ws.removeEventListener("message", onMessage);
-        resolve();
-      }
-    };
-    ws.addEventListener("message", onMessage);
-  });
-  const authOk = new Promise<void>((resolve, reject) => {
-    const onMessage = (event: MessageEvent): void => {
-      const msg = JSON.parse(String(event.data)) as HaWsMessage;
-      if (msg.type === "auth_ok") {
-        ws.removeEventListener("message", onMessage);
-        resolve();
-      } else if (msg.type === "auth_invalid") {
-        ws.removeEventListener("message", onMessage);
-        reject(new Error("HA-WebSocket-Auth fehlgeschlagen (HA_TOKEN ungültig)"));
-      }
-    };
-    ws.addEventListener("message", onMessage);
-  });
-  ws.send(JSON.stringify({ type: "auth", access_token: token }));
-  await authOk;
-
-  // Befehl-Kanal: jede Anfrage bekommt eine id; die Antwort wird über die id zugeordnet.
-  let nextId = 1;
-  const pending = new Map<number, { resolve: (value: unknown) => void; reject: (error: Error) => void }>();
-  ws.addEventListener("message", (event: MessageEvent) => {
-    const msg = JSON.parse(String(event.data)) as HaWsMessage;
-    if (msg.id === undefined) {
-      return; // Events (z. B. auth-Meldungen) gehören keinem Befehl
-    }
-    const entry = pending.get(msg.id);
-    if (!entry) {
-      return;
-    }
-    pending.delete(msg.id);
-    if (msg.success) {
-      entry.resolve(msg.result);
-    } else {
-      entry.reject(new Error(`HA-WebSocket-Befehl (id=${msg.id}) fehlgeschlagen`));
-    }
-  });
-
-  return {
-    send: (type: string, extra: Record<string, unknown> = {}) => {
-      const id = nextId++;
-      const result = new Promise((resolve, reject) => pending.set(id, { resolve, reject }));
-      ws.send(JSON.stringify({ id, type, ...extra }));
-      return result;
-    },
-    close: () => ws.close(),
-  };
-}
-
 test("Update path: resource swap without cache clear", async ({ browser }) => {
   const haUrl = requireEnv("HA_URL");
   const token = requireEnv("HA_TOKEN");
@@ -156,6 +70,11 @@ test("Update path: resource swap without cache clear", async ({ browser }) => {
     res_type: "module",
   });
 
+  // url_path des HaAtrium-Dashboards aus der API lesen (Create-Flow des vorherigen Specs) —
+  // nicht hartkodiert: HA slugs „HaAtrium" zu „dashboard-haatrium" (Plan-Annahme /haatrium
+  // widerlegt). Der API-Lookup beweist zugleich serverseitig, dass das Dashboard existiert.
+  const dashboardPath = await getHaAtriumUrlPath(haUrl, token);
+
   // (d) NEUEN Browser-Kontext öffnen (frischer HTTP-Cache — der Kontext-Cache ist isoliert)
   //     und das Dashboard laden: die Stub-Strategy rendert die markdown-Card mit dem
   //     OLD-Marker — sichtbarer Beweis, dass die alte Ressource geladen wurde.
@@ -163,7 +82,7 @@ test("Update path: resource swap without cache clear", async ({ browser }) => {
   const oldPage = await oldContext.newPage();
   const oldDiagnostics = instrumentPage(oldPage);
   try {
-    await oldPage.goto("/haatrium/0");
+    await oldPage.goto(`/${dashboardPath}/0`);
     await expect(oldPage.getByText(OLD_MARKER)).toBeVisible({ timeout: VISIBILITY_TIMEOUT_MS });
   } catch (error) {
     oldDiagnostics.attach("failure-old");
@@ -185,7 +104,7 @@ test("Update path: resource swap without cache clear", async ({ browser }) => {
   const newPage = await newContext.newPage();
   const newDiagnostics = instrumentPage(newPage);
   try {
-    await newPage.goto("/haatrium/0");
+    await newPage.goto(`/${dashboardPath}/0`);
     await expect(newPage.locator("haatrium-welcome")).toBeVisible({ timeout: VISIBILITY_TIMEOUT_MS });
     await expect(newPage.locator("haatrium-welcome")).toContainText(EXPECTED_CARD_VERSION);
   } catch (error) {

@@ -83,13 +83,27 @@ jobs:
       - run: npm ci
       - run: npm run build
       - run: npx playwright install chromium --with-deps
+      - name: Prepare HA config dir # Bundle + Stub VOR dem Container-Start ins config-dir
+        # HA registriert /local nur, wenn /config/www beim START existiert (frontend/
+        # __init__.py: StaticPathConfig("/local", …) hinter os.path.isdir(www)). docker cp
+        # NACH dem Start kommt zu spät — die Lovelace-Resource 404-t und der
+        # „Community dashboards"-Eintrag erscheint nie (Läufe 46919388232–46921456648).
+        # ludeeus/setup-homeassistant kopiert das config-dir VOR dem Container-Boot nach
+        # /config — Bundle (Build-Artefakt) + Stub (prepare-e2e --write-stub) landen so im
+        # www-Verzeichnis, bevor HA bootet. e2e/ha-config ist ein Laufzeit-Artefakt
+        # (.gitignore) und wird nach dem Lauf verworfen.
+        run: |
+          mkdir -p e2e/ha-config/www
+          cp dist/haatrium.js e2e/ha-config/www/haatrium.js
+          node scripts/prepare-e2e.mjs --write-stub e2e/ha-config/www/haatrium-old.js
       - name: Start Home Assistant # frischer Docker-HA pro Lauf — nie die Produktion (D-06)
         id: homeassistant
         uses: ludeeus/setup-homeassistant@main
         with:
           tag: "2026.11.3" # aktuell stabile Version zum Research-Zeitpunkt (State of the Art)
-      - name: prepare-e2e # Bundle + Stub per docker cp installieren, Resource registrieren
-        run: node scripts/prepare-e2e.mjs "${{ steps.homeassistant.outputs.url }}" "${{ steps.homeassistant.outputs.token }}" "${{ steps.homeassistant.outputs.containername }}"
+          config-dir: "e2e/ha-config" # www/ mit Bundle + Stub VOR dem Boot — /local-Registrierung
+      - name: prepare-e2e # Resource registrieren, Onboarding abschließen, /local verifizieren
+        run: node scripts/prepare-e2e.mjs "${{ steps.homeassistant.outputs.url }}" "${{ steps.homeassistant.outputs.token }}"
       - name: Run E2E
         run: npx playwright test --project=chromium
         env:

@@ -13,6 +13,7 @@
 import { expect, test } from "@playwright/test";
 import { haContext } from "./helpers/auth";
 import { instrumentPage } from "./helpers/diagnostics";
+import { getHaAtriumUrlPath } from "./helpers/ha-api";
 import { throttleLegacy } from "./helpers/throttle";
 
 /** Sichtbarkeits-Budget für Assertion-Checks (großzügig) — das 5s-Budget prüft `elapsed`. */
@@ -87,10 +88,14 @@ test("HaAtrium appears under Community dashboards and loads < 5 s", async ({ bro
     await createButton.click();
 
     // (d) Zum angelegten Dashboard navigieren — Startzeit VOR der Navigation (Frischer
-    //     Container, Titel „HaAtrium" → URL-Pfad /haatrium). Die Messung läuft bis zur
-    //     SICHTBAREN Willkommens-Karte — genau der Moment, in dem der Nutzer das Dashboard sieht.
+    //     Container, Titel „HaAtrium"). Der url_path kommt aus der API (lovelace/dashboards/
+    //     list): HA slugs „HaAtrium" zu „haatrium" und prefixt „dashboard-" (Detail-Dialog
+    //     _fillUrlPath) — der erste echte Lauf bewies /dashboard-haatrium, nicht das im Plan
+    //     angenommene /haatrium. Die Messung läuft bis zur SICHTBAREN Willkommens-Karte —
+    //     genau der Moment, in dem der Nutzer das Dashboard sieht.
+    const dashboardPath = await getHaAtriumUrlPath(haUrl, token);
     const start = Date.now();
-    await page.goto("/haatrium/0");
+    await page.goto(`/${dashboardPath}/0`);
     const welcome = page.locator("haatrium-welcome");
     await expect(welcome).toBeVisible({ timeout: VISIBILITY_TIMEOUT_MS });
     const elapsed = Date.now() - start;
@@ -122,7 +127,9 @@ test("Legacy sim: loads < 5 s throttled", async ({ browser }) => {
 
   try {
     const start = Date.now();
-    await page.goto("/haatrium/0");
+    // url_path aus der API (nicht hartkodiert — s. Kommentar in Test 1)
+    const dashboardPath = await getHaAtriumUrlPath(haUrl, token);
+    await page.goto(`/${dashboardPath}/0`);
     const welcome = page.locator("haatrium-welcome");
     await expect(welcome).toBeVisible({ timeout: VISIBILITY_TIMEOUT_MS });
     const elapsed = Date.now() - start;

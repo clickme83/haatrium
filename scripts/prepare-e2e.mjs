@@ -1,15 +1,31 @@
 #!/usr/bin/env node
-// scripts/prepare-e2e.mjs — CI-E2E-Vorbereitung (aufgerufen aus ci.yml vor dem Playwright-Lauf):
-// kopiert das gebaute Bundle (dist/haatrium.js) und den generierten Stub (dist/haatrium-old.js)
-// per docker cp in den frischen HA-Container (/config/www/) und registriert die Lovelace-Resource
-// /local/haatrium.js (res_type module) per HA-WebSocket — idempotent (bestehende Einträge werden
-// per lovelace/resources/list geprüft; eine doppelte Registrierung wird übersprungen; ein
-// ?v=-Rest aus einem vorherigen Update-Pfad-Lauf wird auf die kanonische URL zurückgesetzt).
+// scripts/prepare-e2e.mjs — CI-E2E-Vorbereitung, zweiphasig:
 //
-// Aufruf: node scripts/prepare-e2e.mjs <url> <token> <containername>
-//   url            — HA-Basis-URL (ludeeus/setup-homeassistant Output „url")
-//   token          — Long-Lived Access Token (Output „token") — wird NIE ausgegeben (D-06)
-//   containername  — Docker-Container-Name (Output „containername") für docker cp
+// Phase 1 (VOR dem Container-Start — ci.yml ruft --write-stub): HA registriert
+//   /local NUR, wenn /config/www schon BEIM START existiert (frontend/__init__.py:
+//   StaticPathConfig("/local", …) — nur wenn os.path.isdir(www)). Ein docker cp
+//   NACH dem Start kommt zu spät: die Lovelace-Resource 404-t und der
+//   „Community dashboards"-Eintrag erscheint nie (Läufe 46919388232–46921456648:
+//   „Failed to load Lovelace resource /local/haatrium.js … 404"). Deshalb liegen
+//   Bundle und Stub im config-dir (ludeeus/setup-homeassistant Input), BEVOR der
+//   Container bootet — der Stub wird hierhin geschrieben, das Bundle kopiert ci.yml.
+//
+// Phase 2 (NACH dem Start — ci.yml ruft <url> <token>): registriert die
+//   Lovelace-Resource /local/haatrium.js (res_type module) per HA-WebSocket —
+//   idempotent (bestehende Einträge werden per lovelace/resources/list geprüft; eine
+//   doppelte Registrierung wird übersprungen; ein ?v=-Rest aus einem vorherigen
+//   Update-Pfad-Lauf wird auf die kanonische URL zurückgesetzt) —, vervollständigt die
+//   Onboarding-Steps per REST-API (der dokumentierte Weg, RESEARCH A6) und VERIFIZIERT
+//   abschließend, dass beide Dateien über /local tatsächlich ausgeliefert werden (200 —
+//   ohne Auth-Header, denn <script type=module>-Fetches tragen keine Header; ein 404 hier
+//   wäre exakt der Lauf-3/4-Fehler gewesen und scheitert jetzt laut, statt die E2E-Tests
+//   mysteriös elemente-nicht-gefunden-rot laufen zu lassen).
+//
+// Aufruf:
+//   node scripts/prepare-e2e.mjs --write-stub <pfad>   (Phase 1: Stub nach <pfad> schreiben)
+//   node scripts/prepare-e2e.mjs <url> <token>        (Phase 2: Resource + Onboarding + Verify)
+//     url    — HA-Basis-URL (ludeeus/setup-homeassistant Output „url")
+//     token  — Long-Lived Access Token (Output „token") — wird NIE ausgegeben (D-06)
 //
 // Der Stub ist die OLD-Version für den Update-Pfad-Test (e2e/update-path.spec.ts): eigene URL
 // (?v=1) → kein HTTP-Cache-Konflikt — genau der Ressourcen-Ersatz-Mechanismus, den HACS bei
@@ -18,18 +34,16 @@
 // Examples — auth {type:"auth", access_token} + id-zugeordnete Befehle).
 //
 // Exit-Codes: 0 = bereit; 1 = Usage-Fehler (fehlende Argumente); >1 = Laufzeitfehler
-// (Verbindung, docker cp, WebSocket-Befehl). --help druckt Usage und beendet mit 0.
-import { execFile as execFileCallback } from "node:child_process";
-import { mkdirSync, writeFileSync } from "node:fs";
-import { promisify } from "node:util";
-
-const execFile = promisify(execFileCallback);
+// (Verbindung, WebSocket-Befehl, /local-Verifikation). --help druckt Usage und beendet mit 0.
+import { writeFileSync } from "node:fs";
 
 function usage() {
-  console.log("Usage: node scripts/prepare-e2e.mjs <url> <token> <containername>");
-  console.log("  url            — HA-Basis-URL (ludeeus/setup-homeassistant Output: url)");
-  console.log("  token          — Long-Lived Access Token (Output: token); nie ausgeben");
-  console.log("  containername  — Docker-Container-Name (Output: containername) für docker cp");
+  console.log("Usage: node scripts/prepare-e2e.mjs --write-stub <pfad>");
+  console.log("       node scripts/prepare-e2e.mjs <url> <token>");
+  console.log("  --write-stub <pfad>  Phase 1: OLD-Stub nach <pfad> schreiben (VOR dem Container-Start;");
+  console.log("                       der Pfad liegt im HA-config-dir — /config/www muss beim Boot existieren)");
+  console.log("  url    — HA-Basis-URL (ludeeus/setup-homeassistant Output: url)");
+  console.log("  token  — Long-Lived Access Token (Output: token); nie ausgeben");
 }
 
 /** OLD-Stub für den Update-Pfad-Test: definiert ll-strategy-dashboard-haatrium als einfache
@@ -101,7 +115,7 @@ async function haWsOpen(url, token) {
   ws.send(JSON.stringify({ type: "auth", access_token: token }));
   await authOk;
 
-  // Befehl-Kanal: id-zugeordnete Antworten
+  // Befehls-Kanal: id-zugeordnete Antworten
   let nextId = 1;
   const pending = new Map();
   ws.addEventListener("message", (event) => {
@@ -131,21 +145,28 @@ async function main() {
     usage();
     process.exit(0);
   }
-  const [url, token, containername] = args;
-  if (!url || !token || !containername) {
+
+  // Phase 1: --write-stub <pfad>
+  const stubFlagIndex = args.indexOf("--write-stub");
+  if (stubFlagIndex !== -1) {
+    const stubPath = args[stubFlagIndex + 1];
+    if (!stubPath) {
+      usage();
+      process.exit(1);
+    }
+    writeFileSync(stubPath, STUB_SOURCE);
+    console.log(`prepare-e2e: stub written (${stubPath})`);
+    process.exit(0);
+  }
+
+  // Phase 2: <url> <token>
+  const [url, token] = args;
+  if (!url || !token) {
     usage();
     process.exit(1);
   }
 
-  // (a) Stub generieren: dist/haatrium-old.js (OLD-Marker-Modul für den Update-Pfad-Test)
-  mkdirSync("dist", { recursive: true });
-  writeFileSync("dist/haatrium-old.js", STUB_SOURCE);
-
-  // (b) Bundle + Stub per docker cp in den frischen Container (/config/www/)
-  await execFile("docker", ["cp", "dist/haatrium.js", `${containername}:/config/www/haatrium.js`]);
-  await execFile("docker", ["cp", "dist/haatrium-old.js", `${containername}:/config/www/haatrium-old.js`]);
-
-  // (c) Lovelace-Resource /local/haatrium.js registrieren — idempotent per list-Check:
+  // (a) Lovelace-Resource /local/haatrium.js registrieren — idempotent per list-Check:
   //     exakt vorhanden → überspringen; ?v=-Rest (z. B. aus einem vorherigen Update-Pfad-Lauf)
   //     → auf die kanonische URL zurücksetzen; sonst → lovelace/resources/create.
   const ha = await haWsOpen(url, token);
@@ -165,7 +186,7 @@ async function main() {
   }
   ha.close();
 
-  // (d) Onboarding vervollständigen — ludeeus/setup-homeassistant erstellt User + LLAT
+  // (b) Onboarding vervollständigen — ludeeus/setup-homeassistant erstellt User + LLAT
   //     OFFLINE direkt gegen die Config (scripts/create_token.py); die Onboarding-Steps
   //     bleiben dabei offen und das HA-Frontend serviert den Onboarding-Wizard statt der
   //     App (erster 01-04-Lauf: alle E2E-Tests landeten auf der „Home location"-Seite).
@@ -177,9 +198,25 @@ async function main() {
   //     obwohl er erledigt ist.
   await completeOnboarding(url, token);
 
-  // (e) Bereitschafts-Bestätigung (Vertrag aus dem Plan) — das Token erscheint nie im Output
+  // (c) /local-Verifikation — beide Dateien müssen OHNE Auth-Header 200 liefern: Das
+  //     Bundle lädt im Browser als <script type=module>, und Modul-Fetches tragen keine
+  //     Header. Diese Prüfung hätte die Läufe 46919388232–46921456648 (www fehlte beim
+  //     HA-Start → /local nie registriert → 404) lauthals scheitern lassen, BEVOR die
+  //     E2E-Tests mit „element(s) not found" kippten.
+  const base = url.replace(/\/+$/, "");
+  for (const file of ["haatrium.js", "haatrium-old.js"]) {
+    const response = await fetch(`${base}/local/${file}`);
+    if (!response.ok) {
+      console.error(`prepare-e2e: /local/${file} antwortet ${response.status} — erwartet 200.`);
+      console.error("Hinweis: HA registriert /local nur, wenn /config/www BEIM Container-Start existiert");
+      console.error("(frontend/__init__.py StaticPathConfig) — Bundle + Stub gehören ins config-dir VOR dem Start.");
+      process.exit(3);
+    }
+  }
+
+  // (d) Bereitschafts-Bestätigung (Vertrag aus dem Plan) — das Token erscheint nie im Output
   console.log(
-    "prepare-e2e: resource registered (/local/haatrium.js), stub copied (haatrium-old.js), onboarding complete, dashboard-ready",
+    "prepare-e2e: resource registered (/local/haatrium.js), /local serves bundle + stub, onboarding complete, dashboard-ready",
   );
   process.exit(0);
 }
