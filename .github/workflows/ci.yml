@@ -1,0 +1,70 @@
+# .github/workflows/ci.yml — CI-Kette (D-05/D-06): checks + HACS-Struktur-Validierung + E2E
+# gegen einen frischen Docker-HA pro Lauf. Läuft bei jedem Push auf main und in jedem PR.
+# Struktur nach 01-RESEARCH.md Pattern 4 (ci.yml-Vorlage) + dem offiziellen hacs/action-
+# Beispiel-Workflow (hacs.xyz/docs/publish/action — permissions: {} wörtlich übernommen).
+#
+# Die CI berührt NIE die Produktiv-Installation der Familie (D-06): der e2e-Job startet
+# IMMER einen frischen HA-Container pro Lauf (ludeeus/setup-homeassistant) und verwirft
+# ihn danach. Tokens (HA_TOKEN aus dem Action-Output) laufen ausschließlich als Runner-Env
+# — nie committet, nie im Bundle, nie in Logs (D-06).
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions: {} # Least-Privilege — vom hacs/action-Beispiel übernommen (kein GITHUB_TOKEN-Grant)
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run type-check
+      - run: npm run i18n:check
+      # build before test: tests/bundle.test.ts reads dist/haatrium.js (Abweichung von der
+      # RESEARCH-Skizze mit Begründung: die Bundle-Inspektion liest das gebaute Artefakt)
+      - run: npm run build
+      - run: npm test
+      - name: Attribution-Grep (BSD-3-Clause)
+        run: grep -c "BSD-3-Clause" dist/haatrium.js # scheitert bei 0 Funden (QUAL-02)
+
+  hacs-validation:
+    runs-on: ubuntu-latest
+    steps:
+      - name: HACS validation # prüft hacsjson, license, description, issues — Struktur (P4)
+        uses: "hacs/action@main"
+        with:
+          category: "plugin" # Dashboard-Typ heißt im Backend „plugin" (P4)
+
+  e2e:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      # Das Bundle wird auf dem Runner gebaut — die E2E prüft genau diesen Commit, nie ein
+      # Release-Asset (Integrität; D-06: frischer Container pro Lauf).
+      - run: npm ci
+      - run: npm run build
+      - run: npx playwright install chromium --with-deps
+      - name: Start Home Assistant # frischer Docker-HA pro Lauf — nie die Produktion (D-06)
+        id: homeassistant
+        uses: ludeeus/setup-homeassistant@main
+        with:
+          tag: "2026.11.3" # aktuell stabile Version zum Research-Zeitpunkt (State of the Art)
+      - name: prepare-e2e # Bundle + Stub per docker cp installieren, Resource registrieren
+        run: node scripts/prepare-e2e.mjs "${{ steps.homeassistant.outputs.url }}" "${{ steps.homeassistant.outputs.token }}" "${{ steps.homeassistant.outputs.containername }}"
+      - name: Run E2E
+        run: npx playwright test --project=chromium
+        env:
+          HA_URL: ${{ steps.homeassistant.outputs.url }} # Tokens nur als Runner-Env (D-06)
+          HA_TOKEN: ${{ steps.homeassistant.outputs.token }}
