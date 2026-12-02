@@ -5,7 +5,7 @@
 import { LitElement, html, css } from "lit";
 import { t, setLanguage } from "../lang";
 
-class HaAtriumWelcome extends LitElement {
+export class HaAtriumWelcome extends LitElement {
   static properties = { version: { type: String } };
   declare version: string;
 

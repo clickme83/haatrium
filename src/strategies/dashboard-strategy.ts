@@ -7,7 +7,7 @@
 // register them"; customCards ist FUND-04 (Phase 8).
 declare const __VERSION__: string;
 
-class HaAtriumDashboardStrategy extends HTMLElement {
+export class HaAtriumDashboardStrategy extends HTMLElement {
   // Phase 1: die Willkommens-View braucht keine Registries → leer = nie unnötig regenerieren
   // (P6: keine unnötigen Regenerationen). Phase 2 ersetzt das durch
   // ["entities", "devices", "areas", "floors"] (AUTO-01/AUTO-03).
