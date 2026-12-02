@@ -165,11 +165,80 @@ async function main() {
   }
   ha.close();
 
-  // (d) Bereitschafts-Bestätigung (Vertrag aus dem Plan) — das Token erscheint nie im Output
+  // (d) Onboarding vervollständigen — ludeeus/setup-homeassistant erstellt User + LLAT
+  //     OFFLINE direkt gegen die Config (scripts/create_token.py); die Onboarding-Steps
+  //     bleiben dabei offen und das HA-Frontend serviert den Onboarding-Wizard statt der
+  //     App (erster 01-04-Lauf: alle E2E-Tests landeten auf der „Home location"-Seite).
+  //     Der dokumentierte Onboarding-API-Weg (RESEARCH A6, developers.home-assistant.io)
+  //     schließt die offenen Steps per REST ab — derselbe Weg, den das Frontend nutzt.
+  //     Verifiziert wird der Endzustand (GET /api/onboarding: alle Steps done), nicht der
+  //     einzelne Response-Code: der integration-Step markiert sich vor seiner Credential-
+  //     Prüfung als done und kann für ein LLAT (kein OAuth-Credential) 403 antworten,
+  //     obwohl er erledigt ist.
+  await completeOnboarding(url, token);
+
+  // (e) Bereitschafts-Bestätigung (Vertrag aus dem Plan) — das Token erscheint nie im Output
   console.log(
-    "prepare-e2e: resource registered (/local/haatrium.js), stub copied (haatrium-old.js), dashboard-ready",
+    "prepare-e2e: resource registered (/local/haatrium.js), stub copied (haatrium-old.js), onboarding complete, dashboard-ready",
   );
   process.exit(0);
+}
+
+/** Onboarding per REST-API abschließen (der dokumentierte Weg — RESEARCH A6):
+ *  GET  /api/onboarding                 → Status-Liste (step, done)
+ *  POST /api/onboarding/core_config     (auth, kein Body) → Step erledigt; startet im
+ *      Hintergrund die Default-Integrationen (met, radio_browser, …) — egal für die Tests
+ *  POST /api/onboarding/integration     (auth, {client_id, redirect_uri}) → Step wird VOR
+ *      der Credential-Prüfung als done markiert; ein LLAT trägt kein OAuth-Credential,
+ *      die Antwort darf 403 sein, während der Step trotzdem done ist
+ *  POST /api/onboarding/analytics       (auth, kein Body) → Step erledigt
+ *  Idempotent: bereits erledigte Steps werden nicht gepostet; der Endzustand wird
+ *  final per GET verifiziert und muss durchgehend done sein — sonst rot. */
+async function completeOnboarding(url, token) {
+  const base = url.replace(/\/+$/, "");
+  const headers = { Authorization: `Bearer ${token}` };
+
+  const onboardingStatus = async () =>
+    (await fetch(`${base}/api/onboarding`, { headers }).then((response) => response.json()));
+
+  const steps = await onboardingStatus();
+  if (!Array.isArray(steps)) {
+    throw new Error(`Onboarding-Status nicht lesbar (GET /api/onboarding): ${JSON.stringify(steps)}`);
+  }
+
+  const pending = steps.filter((entry) => !entry.done).map((entry) => entry.step);
+  for (const step of pending) {
+    if (step === "user") {
+      // Der User-Step ist nach der Action-User-Anlage bereits erledigt — ist er hier
+      // offen, stimmt etwas mit der Instanz nicht: laut laufen, nicht raten.
+      throw new Error("Onboarding-Schritt user ist offen — erwartet: bereits erledigt");
+    }
+    if (step === "core_config" || step === "analytics") {
+      const response = await fetch(`${base}/api/onboarding/${step}`, { method: "POST", headers });
+      // Response-Status bewusst nicht interpretiert — der Endzustand zählt (s. unten).
+      void response;
+    } else if (step === "integration") {
+      const response = await fetch(`${base}/api/onboarding/integration`, {
+        method: "POST",
+        headers: { ...headers, "Content-Type": "application/json" },
+        body: JSON.stringify({
+          client_id: "http://127.0.0.1:8123/",
+          redirect_uri: "http://127.0.0.1:8123/",
+        }),
+      });
+      void response;
+    } else {
+      // Unbekannter Step (zukünftige HA-Version): sichtbar machen, nicht überspringen
+      throw new Error(`Unbekannter Onboarding-Schritt: ${step}`);
+    }
+  }
+
+  // Endzustand verifizieren: alle Steps müssen done sein — sonst rot
+  const after = await onboardingStatus();
+  const openSteps = after.filter((entry) => !entry.done).map((entry) => entry.step);
+  if (openSteps.length > 0) {
+    throw new Error(`Onboarding nach Abschluss noch offen: ${openSteps.join(", ")}`);
+  }
 }
 
 main().catch((error) => {
